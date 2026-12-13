@@ -1,0 +1,176 @@
+# Спостережуваність (Observability) у мікросервісній архітектурі: OpenTelemetry, Jaeger, Prometheus та Grafana (Лабораторна робота №6)
+
+Проєкт розширює мікросервісну систему обліку витрат (**Flask**, **PostgreSQL**, **gRPC**, **JSON-RPC 2.0**) повним стеком спостережуваності: наскрізним розподіленим трасуванням, кореляційним JSON-логуванням, збором кастомних метрик та автоматичним провізіонінгом дашбордів.
+
+## Архітектура системи
+
+```text
+                [ Client (Bruno) ]
+                 /              \
+   REST (:8001) /                \ REST / JSON-RPC (:8002)
+               ▼                  ▼
+      [ user-service ] ◄─── [ expense-service ]
+         │       │   gRPC (:50051)   │       │
+         ▼       │   (traceparent)   │       ▼
+    ( user-db )  │                   │  ( expense-db )
+                 └───► [ otel-collector ] ◄──┘
+                        /   (OTLP :4317) \
+        traces (OTLP)  /                  \ metrics (:8889)
+                      ▼                    ▼
+                [ jaeger ]          [ prometheus ]
+                 (:16686)              (:9090)
+                                          ▲
+                                          │
+                                    [ grafana ]
+                                     (:3000)
+```
+
+### Компоненти
+* **`user-service` (`:8001`, gRPC `:50051`)** — відповідає за реєстрацію, аутентифікацію (JWT), керування ролями користувачів та перевірку токенів через gRPC-сервер (`AuthService.ValidateToken`) із рольовим інтерсептором `RBACServerInterceptor`. Інструментований OpenTelemetry (Flask, gRPC, SQLAlchemy) та збирає метрики авторизації.
+* **`expense-service` (`:8002`)** — керує категоріями, рахунками та записами витрат через REST API та ендпоінт **JSON-RPC 2.0** (`POST /rpc` з підтримкою одиночних і пакетних запитів). Авторизація виконується через gRPC-клієнт з інтерсептором метаданих `AuthClientInterceptor` та передачею контексту трасування.
+* **`user-db` та `expense-db`** — ізольовані інстанси **PostgreSQL 17** з окремими Docker volumes та міграціями **Alembic** (`Flask-Migrate`).
+* **`otel-collector` (`:4317`, `:8889`)** — центральний OpenTelemetry Collector, який приймає трейси та метрики по OTLP gRPC, перенаправляє трейси в Jaeger і відкриває Prometheus-експортер.
+* **`jaeger` (`:16686`)** — зберігання та візуалізація наскрізних розподілених трейсів між сервісами та SQL-запитами.
+* **`prometheus` (`:9090`)** — скрапінг кастомних метрик сервісів із колектора.
+* **`grafana` (`:3000`)** — візуалізація метрик із автоматичним файловим провізіонінгом джерела даних Prometheus та дашборда (`./monitoring/grafana/`).
+
+---
+
+## Запуск у Docker Compose
+
+1. Створіть файл змінних середовища на основі шаблону:
+   ```bash
+   cp .env.example .env
+   ```
+   *(Рекомендується задати `JWT_SECRET_KEY` довжиною від 32 символів.)*
+
+2. Зберіть образи та запустіть усі 8 контейнерів (мікросервіси, БД та стек спостережуваності):
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. Перевірте статус контейнерів та застосування міграцій:
+   ```bash
+   docker compose ps
+   docker compose logs user-service expense-service
+   ```
+
+### Веб-інтерфейси моніторингу
+* **Jaeger UI:** `http://localhost:16686`
+* **Prometheus:** `http://localhost:9090` (`Status -> Targets` для перевірки `otel-collector`)
+* **Grafana:** `http://localhost:3000` (логін/пароль: `admin` / `admin`)
+
+---
+
+## Опис API
+
+### 1. User Service (`http://localhost:8001`)
+| Метод | Ендпоінт | Опис |
+| :--- | :--- | :--- |
+| `POST` | `/register` | Реєстрація користувача (`username`, `password`, `role`) |
+| `POST` | `/login` | Отримання JWT `access_token` |
+| `PATCH` | `/user/<user_id>/role` | Оновлення ролі користувача |
+
+### 2. Expense Service (`http://localhost:8002`)
+Усі запити потребують заголовка `Authorization: Bearer <access_token>`.
+
+| Метод | Ендпоінт | Опис |
+| :--- | :--- | :--- |
+| `POST` / `GET` | `/category` | Створення та перегляд категорій витрат |
+| `POST` / `GET` | `/account` | Створення та перегляд рахунків |
+| `POST` / `GET` | `/record` | Створення та перегляд записів витрат (REST) |
+| `POST` | `/rpc` | Ендпоінт **JSON-RPC 2.0** (метод `create_record`, одиночні та пакетні запити) |
+
+**Приклад пакетного (Batch) запиту JSON-RPC 2.0 (`POST /rpc`):**
+```json
+[
+  {
+    "jsonrpc": "2.0",
+    "method": "create_record",
+    "params": { "user_id": 1, "category_id": 1, "amount": 120.5 },
+    "id": 1
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "create_record",
+    "params": { "user_id": 1, "category_id": 1, "amount": 45.0 },
+    "id": 2
+  }
+]
+```
+
+### 3. gRPC Service (`localhost:50051`)
+* **Контракт:** `proto/auth.proto` (`auth.AuthService/ValidateToken`)
+* **Метадані:** `authorization: Bearer <access_token>` (перевіряється в `RBACServerInterceptor`; за відсутності токена або недостатньої ролі повертається статус `PERMISSION_DENIED`).
+
+---
+
+## Спостережуваність (Observability)
+
+### 1. Наскрізне трасування (Distributed Tracing)
+Запити до `expense-service` автоматично створюють кореневий спан, прокидають контекст трасування (`traceparent`) у метаданих gRPC-виклику `ValidateToken` до `user-service` та фіксують SQL-запити до обох БД під єдиним `Trace ID` у Jaeger (`http://localhost:16686`).
+![Jaeger](screenshots/jaeger.png)
+
+### 2. Кореляційні JSON-логи
+Логи обох мікросервісів форматуються через `python-json-logger` у структурований JSON із полями `service`, `trace_id` та `span_id`:
+```bash
+docker compose logs --tail=20 expense-service user-service
+```
+Значення `trace_id` із логу можна використати для пошуку конкретного запиту в інтерфейсі Jaeger.
+
+### 3. Кастомні метрики та PromQL-запити
+* **`expenses_created_total`** (`Counter`) — кількість створених витрат за категоріями:
+  ```promql
+  sum by (category) (expenses_created_total)
+  ```
+* **`grpc_auth_requests_total`** (`Counter`) — кількість gRPC-перевірок токенів за статусом (`valid` / `invalid`):
+  ```promql
+  sum by (status) (grpc_auth_requests_total)
+  ```
+* **`expense_operation_duration_seconds`** (`Histogram`) — 95-й перцентиль часу виконання операцій витрат:
+  ```promql
+  histogram_quantile(0.95, sum(rate(expense_operation_duration_seconds_bucket[5m])) by (le, operation))
+  ```
+* **`auth_operation_duration_seconds`** (`Histogram`) — 95-й перцентиль часу gRPC-валідації токенів:
+  ```promql
+  histogram_quantile(0.95, sum(rate(auth_operation_duration_seconds_bucket[5m])) by (le, method))
+```
+
+![expense_created_total](screenshots/expense_created_total.png)
+![Total Health](screenshots/TotalHealth.png)
+
+### 4. Grafana Provisioning
+Конфігурація джерела даних (`monitoring/grafana/datasources/datasources.yaml`) та експортований дашборд (`monitoring/grafana/dashboards/expense_dashboard.json`) монтуються в контейнер Grafana і завантажуються автоматично під час запуску без ручного імпорту.
+
+---
+
+## Локальна розробка, лінтери та тестування
+
+### Генерація gRPC stubs із `.proto`
+```bash
+python -m grpc_tools.protoc -I./proto \
+  --python_out=./user_service/app/generated \
+  --grpc_python_out=./user_service/app/generated \
+  ./proto/auth.proto
+
+python -m grpc_tools.protoc -I./proto \
+  --python_out=./expense_service/app/generated \
+  --grpc_python_out=./expense_service/app/generated \
+  ./proto/auth.proto
+```
+
+### Перевірка якості коду та юніт-тести
+Під час локального запуску тестів експорт телеметрії вимикається через `OTEL_ENABLED=false`, а тести запускаються окремо для кожного сервісу з відповідним `PYTHONPATH`:
+
+```bash
+ruff check .
+flake8 .
+
+OTEL_ENABLED=false JWT_SECRET_KEY="test-secret-key-at-least-32-bytes-long" DATABASE_URL="sqlite:///:memory:" PYTHONPATH=user_service pytest user_service/tests
+OTEL_ENABLED=false JWT_SECRET_KEY="test-secret-key-at-least-32-bytes-long" DATABASE_URL="sqlite:///:memory:" PYTHONPATH=expense_service pytest expense_service/tests
+```
+
+### Тестування через Bruno
+1. Відкрийте директорію `bruno/` у клієнті **Bruno** (формат OpenCollection YAML).
+2. Оберіть середовище **`local`** у правому верхньому куті.
+3. Виконайте запити у послідовності: `Register` → `Login` → `Create Category` → `Create Record (REST)` → `JSON-RPC Create Record Single` / `Batch` → gRPC `ValidateToken`.
