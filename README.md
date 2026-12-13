@@ -109,7 +109,7 @@
 
 ### 1. Наскрізне трасування (Distributed Tracing)
 Запити до `expense-service` автоматично створюють кореневий спан, прокидають контекст трасування (`traceparent`) у метаданих gRPC-виклику `ValidateToken` до `user-service` та фіксують SQL-запити до обох БД під єдиним `Trace ID` у Jaeger (`http://localhost:16686`).
-![Jaeger](screenshots/jaeger.png)
+![Jaeger](screenshots/Jaeger.png)
 
 ### 2. Кореляційні JSON-логи
 Логи обох мікросервісів форматуються через `python-json-logger` у структурований JSON із полями `service`, `trace_id` та `span_id`:
@@ -134,10 +134,10 @@ docker compose logs --tail=20 expense-service user-service
 * **`auth_operation_duration_seconds`** (`Histogram`) — 95-й перцентиль часу gRPC-валідації токенів:
   ```promql
   histogram_quantile(0.95, sum(rate(auth_operation_duration_seconds_bucket[5m])) by (le, method))
-```
+  ```
 
 ![expense_created_total](screenshots/expense_created_total.png)
-![Total Health](screenshots/TotalHealth.png)
+![Target Health](screenshots/TargetHealth.png)
 
 ### 4. Grafana Provisioning
 Конфігурація джерела даних (`monitoring/grafana/datasources/datasources.yaml`) та експортований дашборд (`monitoring/grafana/dashboards/expense_dashboard.json`) монтуються в контейнер Grafana і завантажуються автоматично під час запуску без ручного імпорту.
