@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r user_service/requirements.txt
+          pip install -r expense_service/requirements.txt
+          pip install ruff flake8 pytest
+
+      - name: Run linters
+        run: |
+          ruff check .
+          flake8 .
+
+      - name: Run unit tests
+        env:
+          JWT_SECRET_KEY: "ci-test-secret-key-at-least-32-bytes"
+          DATABASE_URL: "sqlite:///:memory:"
+          OTEL_ENABLED: "false"
+        run: |
+          PYTHONPATH=user_service pytest user_service/tests
+          PYTHONPATH=expense_service pytest expense_service/tests

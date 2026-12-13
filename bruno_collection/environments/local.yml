@@ -1,0 +1,10 @@
+name: local
+variables:
+  - name: user_url
+    value: http://localhost:8001
+  - name: expense_url
+    value: http://localhost:8002
+  - name: grpc_url
+    value: localhost:50051
+  - name: access_token
+    value: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJmcmVzaCI6ZmFsc2UsImlhdCI6MTc5NzE4NzIzMywianRpIjoiOWY3NTcwOGEtNjU5YS00ZjJiLTkxZWUtMDg5Y2RlOTNmZDc5IiwidHlwZSI6ImFjY2VzcyIsInN1YiI6IjEiLCJuYmYiOjE3OTcxODcyMzMsImNzcmYiOiIxYjQxYjVkZC0yNmUwLTQ1MzYtOWUxOS1kYmQ4MzYxN2ZkMDkiLCJleHAiOjE3OTcxODgxMzMsInJvbGVzIjpbImFkbWluIl19.sNeGYlwyn0sZ8Az45cM6Lmlyx7Rq8hq7lxINLKql81U
